@@ -1,0 +1,13 @@
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+plugin-host.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

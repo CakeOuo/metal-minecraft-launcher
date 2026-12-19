@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/plugin-api",
+    "crates/event-bus",
+    "crates/dependency-resolver",
+    "crates/plugin-host",
+    "crates/launcher",
+#    "plugins/hello",
+#    "plugins/auth",
+#    "plugins/download",
+#    "plugins/launch",
+#    "plugins/ui-tui",
+]
+
+[workspace.package]
+edition = "2024"
+version = "1.100.1"
+publish = false
+rust-version = "1.100.1"
+license = "MIT"
+
+[workspace.dependencies]
+# —— 内部 crate ——
+plugin-api = { path = "crates/plugin-api" }
+event-bus = { path = "crates/event-bus" }
+dependency-resolver = { path = "crates/dependency-resolver" }
+plugin-host = { path = "crates/plugin-host" }
+
+# —— 外部基础设施 ——
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "macros"] }
+tracing = "0.1"
+thiserror = "2"
+libloading = "0.8"
+evno = "0.1"                     # 或 for_event_bus，二选一
+wasmtime = { version = "27"}
+wasmtime-wasi = { version = "27"}
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.dev]
+incremental = true

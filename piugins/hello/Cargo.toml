@@ -1,0 +1,14 @@
+[package]
+name = "hello-plugin"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+plugin-api.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "plugin-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# 零依赖：不引入 tokio、serde、thiserror 等任何 crate
+
+[lints]
+workspace = true
