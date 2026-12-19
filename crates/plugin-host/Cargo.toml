@@ -2,7 +2,8 @@
 name = "plugin-host"
 version.workspace = true
 edition.workspace = true
-publish = false
+publish.workspace = true
+license.workspace = true
 
 [dependencies]
 plugin-api.workspace = true
@@ -11,8 +12,8 @@ dependency-resolver.workspace = true
 libloading.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 
-# WASM 后端：可选，默认关闭
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 

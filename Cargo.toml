@@ -37,7 +37,7 @@ wasmtime = { version = "27"}
 wasmtime-wasi = { version = "27"}
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

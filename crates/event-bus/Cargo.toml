@@ -2,12 +2,12 @@
 name = "event-bus"
 version.workspace = true
 edition.workspace = true
-publish = false
+publish.workspace = true
+license.workspace = true
 
 [dependencies]
 plugin-api.workspace = true
 tokio.workspace = true
-evno.workspace = true
 tracing.workspace = true
 
 [lints]

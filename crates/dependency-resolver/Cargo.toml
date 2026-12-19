@@ -2,7 +2,8 @@
 name = "dependency-resolver"
 version.workspace = true
 edition.workspace = true
-publish = false
+publish.workspace = true
+license.workspace = true
 
 [dependencies]
 plugin-api.workspace = true
