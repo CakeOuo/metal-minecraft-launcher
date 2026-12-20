@@ -26,9 +26,10 @@ plugin-api = { path = "crates/plugin-api" }
 event-bus = { path = "crates/event-bus" }
 dependency-resolver = { path = "crates/dependency-resolver" }
 plugin-host = { path = "crates/plugin-host" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # —— 外部基础设施 ——
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "signal",] }
 tracing = "0.1"
 thiserror = "2"
 libloading = "0.8"
