@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::capability::PluginCapability;
 use crate::context::HostContext;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,24 +41,21 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
-/// 所有插件必须实现的入口契约。
-///
-/// 注意：当前原型阶段直接通过 Rust trait 跨动态库传递，
-/// 要求宿主与插件使用完全相同的 rustc 版本和配置。
-/// 后续需要稳定 ABI 时，再引入 abi_stable 或 C ABI 封装。
 pub trait Plugin: Send + Sync {
     fn id(&self) -> PluginId;
     fn name(&self) -> &str;
     fn version(&self) -> &str;
 
-    /// 声明依赖的其他插件 ID；宿主据此做拓扑排序。
     fn dependencies(&self) -> &[PluginId] {
         &[]
     }
 
-    /// 插件被加载后调用，通过 HostContext 接入事件总线和服务注册表。
+    /// 插件自身声明需要的能力；清单校验后可与此做一致性检查。
+    fn capabilities(&self) -> &[PluginCapability] {
+        &[]
+    }
+
     fn init(&mut self, ctx: &dyn HostContext) -> Result<(), PluginError>;
 
-    /// 卸载前调用，用于释放资源、取消订阅、注销服务。
     fn dispose(&mut self);
 }

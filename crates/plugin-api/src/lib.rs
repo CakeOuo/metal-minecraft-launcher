@@ -1,9 +1,11 @@
+pub mod abi;
 pub mod capability;
 pub mod context;
 pub mod event;
 pub mod plugin;
 pub mod service;
 
+pub use abi::{ApiVersion, HostCall, HostReply, PluginCall, PluginReply, ABI_VERSION};
 pub use capability::PluginCapability;
 pub use context::HostContext;
 pub use event::{

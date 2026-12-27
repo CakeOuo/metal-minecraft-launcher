@@ -2,40 +2,53 @@
 resolver = "3"
 members = [
     "crates/plugin-api",
+    "crates/plugin-manifest",
     "crates/event-bus",
     "crates/dependency-resolver",
     "crates/plugin-host",
+    "crates/plugin-packager",
     "crates/launcher",
-#    "plugins/hello",
-#    "plugins/auth",
-#    "plugins/download",
-#    "plugins/launch",
-#    "plugins/ui-tui",
+    #"plugins/hello",
+    #"plugins/auth",
+    #"plugins/download",
+    #"plugins/launch",
+    #"plugins/ui-tui",
 ]
 
 [workspace.package]
 edition = "2024"
 version = "1.100.1"
-publish = false
 rust-version = "1.100.1"
+publish = false
 license = "MIT"
 
 [workspace.dependencies]
-# —— 内部 crate ——
 plugin-api = { path = "crates/plugin-api" }
+plugin-manifest = { path = "crates/plugin-manifest" }
 event-bus = { path = "crates/event-bus" }
 dependency-resolver = { path = "crates/dependency-resolver" }
 plugin-host = { path = "crates/plugin-host" }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
-# —— 外部基础设施 ——
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "signal",] }
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "sync",
+    "macros",
+    "signal",
+    "time",
+] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2"
 libloading = "0.8"
-evno = "0.1"                     # 或 for_event_bus，二选一
-wasmtime = { version = "27"}
-wasmtime-wasi = { version = "27"}
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+semver = "1"
+zip = "2"
+sha2 = "0.10"
+tempfile = "3"
+clap = { version = "4", features = ["derive"] }
+wasmtime = "27"
+wasmtime-wasi = "27"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
@@ -44,6 +57,3 @@ unsafe_code = "warn"
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
-
-[profile.dev]
-incremental = true

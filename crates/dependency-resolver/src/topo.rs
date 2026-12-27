@@ -1,9 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use plugin_api::PluginId;
+use semver::{Version, VersionReq};
 use thiserror::Error;
 
 use crate::graph::{DependencyGraph, PluginSpec};
+#[cfg(test)]
+use crate::graph::PluginDep;
 
 #[derive(Debug, Error)]
 pub enum ResolveError {
@@ -17,6 +20,23 @@ pub enum ResolveError {
     MissingDependency {
         plugin: PluginId,
         dependency: PluginId,
+    },
+
+    #[error("invalid version requirement `{req}` for dependency `{dependency}`: {reason}")]
+    InvalidVersionReq {
+        dependency: PluginId,
+        req: String,
+        reason: String,
+    },
+
+    #[error(
+        "plugin `{plugin}` requires `{dependency}` {required}, but found version {found}"
+    )]
+    VersionMismatch {
+        plugin: PluginId,
+        dependency: PluginId,
+        required: VersionReq,
+        found: Version,
     },
 
     #[error("dependency cycle detected: {}", format_cycle(.0))]
@@ -34,7 +54,7 @@ fn format_cycle(cycle: &[PluginId]) -> String {
 
 /// 计算插件加载顺序。
 ///
-/// 输入顺序不影响结果：同层就绪节点按 `PluginId` 字典序输出，保证确定性。
+/// 同层就绪节点按 `PluginId` 字典序输出，保证确定性。
 pub fn resolve(specs: Vec<PluginSpec>) -> Result<Vec<PluginId>, ResolveError> {
     let DependencyGraph {
         nodes,
@@ -44,7 +64,7 @@ pub fn resolve(specs: Vec<PluginSpec>) -> Result<Vec<PluginId>, ResolveError> {
 
     let mut ready: BTreeSet<PluginId> = in_degree
         .iter()
-        .filter(|(_, deg)| *deg == &0)
+        .filter(|(_, deg)| **deg == 0)
         .map(|(id, _)| id.clone())
         .collect();
 
@@ -69,7 +89,6 @@ pub fn resolve(specs: Vec<PluginSpec>) -> Result<Vec<PluginId>, ResolveError> {
         return Ok(order);
     }
 
-    // 剩余节点构成环，提取一个明确的环路径用于报错
     let resolved: HashSet<&PluginId> = order.iter().collect();
     let remaining: HashSet<PluginId> = nodes
         .iter()
@@ -81,8 +100,6 @@ pub fn resolve(specs: Vec<PluginSpec>) -> Result<Vec<PluginId>, ResolveError> {
     Err(ResolveError::CycleDetected(cycle))
 }
 
-/// 在剩余节点子图中用 DFS 找环。
-/// 返回的路径方向沿 `被依赖者 -> 依赖者` 的边。
 fn find_cycle(
     remaining: &HashSet<PluginId>,
     adj: &HashMap<PluginId, Vec<PluginId>>,
@@ -144,9 +161,9 @@ mod tests {
     #[test]
     fn resolves_linear_chain() {
         let specs = vec![
-            PluginSpec::with_dependencies("a", ["b"]),
-            PluginSpec::with_dependencies("b", ["c"]),
-            PluginSpec::new("c"),
+            PluginSpec::with_dependencies("a", "0.1.0", [PluginDep::parse("b", "^0.1").unwrap()]),
+            PluginSpec::with_dependencies("b", "0.1.0", [PluginDep::parse("c", "^1.0").unwrap()]),
+            PluginSpec::new("c", "1.2.0"),
         ];
         let order = resolve(specs).unwrap();
         assert_eq!(
@@ -156,12 +173,26 @@ mod tests {
     }
 
     #[test]
+    fn detects_version_mismatch() {
+        let specs = vec![
+            PluginSpec::with_dependencies("a", "0.1.0", [PluginDep::parse("b", "^2.0").unwrap()]),
+            PluginSpec::new("b", "1.0.0"),
+        ];
+        assert!(matches!(
+            resolve(specs).unwrap_err(),
+            ResolveError::VersionMismatch { .. }
+        ));
+    }
+
+    #[test]
     fn detects_cycle() {
         let specs = vec![
-            PluginSpec::with_dependencies("a", ["b"]),
-            PluginSpec::with_dependencies("b", ["a"]),
+            PluginSpec::with_dependencies("a", "0.1.0", [PluginDep::any("b")]),
+            PluginSpec::with_dependencies("b", "0.1.0", [PluginDep::any("a")]),
         ];
-        let err = resolve(specs).unwrap_err();
-        assert!(matches!(err, ResolveError::CycleDetected(_)));
+        assert!(matches!(
+            resolve(specs).unwrap_err(),
+            ResolveError::CycleDetected(_)
+        ));
     }
 }

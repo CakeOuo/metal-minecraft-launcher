@@ -2,13 +2,20 @@ mod error;
 mod host;
 mod lifecycle;
 mod loader;
+mod native;
+mod package;
 mod registry;
 
 #[cfg(feature = "wasm")]
 mod wasm;
 
 pub use error::HostError;
-pub use host::{HostContextImpl, PluginHost};
-pub use lifecycle::{init_all, dispose_all, PluginState};
-pub use loader::LoadedNativePlugin;
+pub use host::{HostContextImpl, HostPaths, PluginHost};
+pub use lifecycle::{dispose_all, init_all, LoadedPlugin};
+pub use loader::scan_plugin_files;
+pub use native::LoadedNativePlugin;
+pub use package::{discover_packages, ResolvedPackage};
 pub use registry::ServiceRegistry;
+
+#[cfg(feature = "wasm")]
+pub use wasm::LoadedWasmPlugin;

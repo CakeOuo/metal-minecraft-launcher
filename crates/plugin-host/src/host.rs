@@ -1,28 +1,83 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use dependency_resolver::{PluginSpec, resolve};
+use dependency_resolver::{PluginDep, PluginSpec};
 use event_bus::TokioEventBus;
 use plugin_api::{
     ErasedService, EventBus, HostContext, PluginId, ServiceKey, ServiceLookup,
 };
+use plugin_manifest::{current_target, PluginKind};
+use semver::{Version, VersionReq};
 
 use crate::error::HostError;
-use crate::loader::{LoadedNativePlugin, scan_plugin_files};
+use crate::lifecycle::{dispose_all, init_all, LoadedPlugin};
+use crate::native::LoadedNativePlugin;
+use crate::package::discover_packages;
 use crate::registry::ServiceRegistry;
+#[cfg(feature = "wasm")]
+use crate::wasm::LoadedWasmPlugin;
 
-/// 传给插件的 HostContext 实现。
-/// 内部全部用 Arc 共享，允许在 init 期间注册服务、发布事件。
+#[derive(Debug, Clone)]
+pub struct HostPaths {
+    pub plugins_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl HostPaths {
+    pub fn new(
+        plugins_dir: impl Into<PathBuf>,
+        cache_dir: impl Into<PathBuf>,
+        config_dir: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            plugins_dir: plugins_dir.into(),
+            cache_dir: cache_dir.into(),
+            config_dir: config_dir.into(),
+            data_dir: data_dir.into(),
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), HostError> {
+        for dir in [
+            &self.plugins_dir,
+            &self.cache_dir,
+            &self.config_dir,
+            &self.data_dir,
+        ] {
+            std::fs::create_dir_all(dir).map_err(|source| HostError::Io {
+                path: dir.clone(),
+                source,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct HostContextImpl {
     event_bus: Arc<TokioEventBus>,
     registry: Arc<ServiceRegistry>,
+    config_dir: PathBuf,
+    data_dir: PathBuf,
 }
 
 impl HostContextImpl {
-    pub fn new(event_bus: Arc<TokioEventBus>, registry: Arc<ServiceRegistry>) -> Self {
-        Self { event_bus, registry }
+    pub fn new(
+        event_bus: Arc<TokioEventBus>,
+        registry: Arc<ServiceRegistry>,
+        config_dir: PathBuf,
+        data_dir: PathBuf,
+    ) -> Self {
+        Self {
+            event_bus,
+            registry,
+            config_dir,
+            data_dir,
+        }
     }
 }
 
@@ -38,12 +93,24 @@ impl HostContext for HostContextImpl {
     fn get_service(&self, key: &ServiceKey) -> ServiceLookup {
         self.registry.get(key)
     }
+
+    fn plugin_config_dir(&self, id: &PluginId) -> PathBuf {
+        let dir = self.config_dir.join(id.as_str());
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn plugin_data_dir(&self, id: &PluginId) -> PathBuf {
+        let dir = self.data_dir.join(id.as_str());
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 }
 
 pub struct PluginHost {
     event_bus: Arc<TokioEventBus>,
     registry: Arc<ServiceRegistry>,
-    plugins: Vec<LoadedNativePlugin>,
+    plugins: Vec<LoadedPlugin>,
 }
 
 impl PluginHost {
@@ -63,46 +130,97 @@ impl PluginHost {
         &self.registry
     }
 
-    pub fn plugins(&self) -> &[LoadedNativePlugin] {
+    pub fn plugins(&self) -> &[LoadedPlugin] {
         &self.plugins
     }
 
-    /// 扫描目录 → 加载动态库 → 依赖拓扑排序 → 按序 init。
-    /// 返回实际初始化顺序。
-    pub fn load_all(&mut self, dir: impl AsRef<Path>) -> Result<Vec<PluginId>, HostError> {
+    /// 扫描目录/包 → 清单校验 → 解压缓存 → 拓扑排序 → 初始化。
+    pub fn load_all(&mut self, paths: &HostPaths) -> Result<Vec<PluginId>, HostError> {
         if !self.plugins.is_empty() {
             self.shutdown();
         }
 
-        let dir = dir.as_ref();
-        let files = scan_plugin_files(dir)?;
+        paths.ensure_dirs()?;
 
-        let mut loaded: Vec<LoadedNativePlugin> = Vec::with_capacity(files.len());
+        let packages = discover_packages(&paths.plugins_dir, &paths.cache_dir)?;
+
+        let mut loaded: Vec<LoadedPlugin> = Vec::with_capacity(packages.len());
         let mut seen = HashSet::new();
+        let mut specs: Vec<PluginSpec> = Vec::with_capacity(packages.len());
 
-        for file in files {
-            let item = LoadedNativePlugin::load(&file)?;
-            let id = item.id();
+        for package in packages {
+            let loaded_plugin = match &package.manifest {
+                Some(manifest) => match manifest.kind {
+                    PluginKind::Native => {
+                        let native = LoadedNativePlugin::load(&package)?;
+                        LoadedPlugin::Native(native)
+                    }
+                    PluginKind::Wasm => {
+                        #[cfg(feature = "wasm")]
+                        {
+                            let wasm = LoadedWasmPlugin::load(&package)?;
+                            LoadedPlugin::Wasm(wasm)
+                        }
+                        #[cfg(not(feature = "wasm"))]
+                        {
+                            return Err(HostError::WasmDisabled(manifest.id.clone()));
+                        }
+                    }
+                },
+                None => {
+                    let native = LoadedNativePlugin::load_raw(&package.entry_path)?;
+                    LoadedPlugin::Native(native)
+                }
+            };
+
+            let id = loaded_plugin.id();
             if !seen.insert(id.clone()) {
                 return Err(HostError::DuplicatePlugin(id));
             }
-            loaded.push(item);
+
+            let spec = if let Some(manifest) = loaded_plugin.manifest() {
+                let deps = manifest
+                    .dependencies
+                    .iter()
+                    .map(|(dep_id, req)| PluginDep {
+                        id: dep_id.clone(),
+                        req: req.clone(),
+                    })
+                    .collect();
+                PluginSpec {
+                    id: manifest.id.clone(),
+                    version: manifest.version.clone(),
+                    dependencies: deps,
+                }
+            } else {
+                let version = Version::parse(loaded_plugin.plugin().version())
+                    .unwrap_or_else(|_| Version::new(0, 0, 0));
+                let deps = loaded_plugin
+                    .plugin()
+                    .dependencies()
+                    .iter()
+                    .map(|dep_id| PluginDep {
+                        id: dep_id.clone(),
+                        req: VersionReq::STAR,
+                    })
+                    .collect();
+                PluginSpec {
+                    id,
+                    version,
+                    dependencies: deps,
+                }
+            };
+
+            specs.push(spec);
+            loaded.push(loaded_plugin);
         }
 
-        let specs: Vec<PluginSpec> = loaded
-            .iter()
-            .map(|p| PluginSpec {
-                id: p.id(),
-                dependencies: p.plugin().dependencies().to_vec(),
-            })
-            .collect();
+        let order = dependency_resolver::resolve(specs)?;
 
-        let order = resolve(specs)?;
-
-        let mut by_id: HashMap<PluginId, LoadedNativePlugin> =
+        let mut by_id: HashMap<PluginId, LoadedPlugin> =
             loaded.into_iter().map(|p| (p.id(), p)).collect();
 
-        let ordered_plugins: Vec<LoadedNativePlugin> = order
+        let ordered_plugins: Vec<LoadedPlugin> = order
             .iter()
             .map(|id| {
                 by_id
@@ -114,17 +232,18 @@ impl PluginHost {
         let ctx = HostContextImpl::new(
             Arc::clone(&self.event_bus),
             Arc::clone(&self.registry),
+            paths.config_dir.clone(),
+            paths.data_dir.clone(),
         );
 
-        let initialized: Vec<LoadedNativePlugin> =
-            crate::lifecycle::init_all(ordered_plugins, &ctx)?;
-
+        let initialized = init_all(ordered_plugins, &ctx)?;
         self.plugins = initialized;
+
         Ok(order)
     }
 
     pub fn shutdown(&mut self) {
-        crate::lifecycle::dispose_all(&mut self.plugins);
+        dispose_all(&mut self.plugins);
     }
 }
 
@@ -138,4 +257,9 @@ impl Drop for PluginHost {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+#[allow(dead_code)]
+fn _keep_current_target_used() -> String {
+    current_target()
 }

@@ -14,7 +14,7 @@ plugin-api.workspace = true
 plugin-host.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
