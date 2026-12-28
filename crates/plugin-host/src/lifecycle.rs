@@ -5,6 +5,7 @@ use crate::error::HostError;
 use crate::wasm::LoadedWasmPlugin;
 use crate::native::LoadedNativePlugin;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginState {
     Loaded,

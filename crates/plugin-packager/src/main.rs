@@ -9,6 +9,7 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+#[allow(dead_code)]
 #[derive(Debug, Error)]
 enum PackError {
     #[error("i/o error at `{path}`: {source}")]
