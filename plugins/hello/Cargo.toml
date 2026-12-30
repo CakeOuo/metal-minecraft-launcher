@@ -5,10 +5,10 @@ edition.workspace = true
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-plugin-api.workspace = true
+plugin-api = { path = "../../crates/plugin-api" } # 路径相对于 plugins/hello/Cargo.toml 指向 crate
 
 [lints]
 workspace = true

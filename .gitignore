@@ -1,9 +1,9 @@
 /target
 **/target/
 Cargo.lock
-.idea/
-.vscode/
-runtime/
-dist/
+/.idea
+/.vscode
+/runtime
+/dist
 *.mmlp
 *.cwasm

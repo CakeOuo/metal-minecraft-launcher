@@ -8,7 +8,7 @@ members = [
     "crates/plugin-host",
     "crates/plugin-packager",
     "crates/launcher",
-    #"plugins/hello",
+    "plugins/hello",
     #"plugins/auth",
     #"plugins/download",
     #"plugins/launch",

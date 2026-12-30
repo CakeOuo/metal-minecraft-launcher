@@ -1,0 +1,10 @@
+[plugin]
+id = "hello"
+name = "Hello Plugin"
+version = "0.1.0"
+api_version = "0.1"
+kind = "native"
+entry = "bin/hello.dll"
+target = "x86_64-pc-windows-msvc"
+description = "Minimal demo"
+capabilities = []
