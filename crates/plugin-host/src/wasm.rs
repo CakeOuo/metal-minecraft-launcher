@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use plugin_api::{HostContext, Plugin, PluginError, PluginId};
+use plugin_api::{Plugin, PluginContext, PluginError, PluginId};
 use plugin_manifest::ValidatedManifest;
+use semver::Version;
 use wasmtime::{Config, Engine, Instance, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::preview1::{self, WasiP1Ctx};
 use wasmtime_wasi::WasiCtxBuilder;
@@ -26,6 +27,7 @@ pub struct LoadedWasmPlugin {
     id: PluginId,
     name: String,
     version_string: String,
+    version: Version,
     manifest: ValidatedManifest,
     inner: Mutex<WasmInner>,
 }
@@ -79,11 +81,13 @@ impl LoadedWasmPlugin {
             })?;
 
         let version_string = manifest.version.to_string();
+        let version = manifest.version.clone();
 
         Ok(Self {
             id,
             name: manifest.name.clone(),
             version_string,
+            version,
             manifest,
             inner: Mutex::new(WasmInner { store, instance }),
         })
@@ -91,6 +95,10 @@ impl LoadedWasmPlugin {
 
     pub fn manifest(&self) -> &ValidatedManifest {
         &self.manifest
+    }
+
+    pub fn version_semver(&self) -> &Version {
+        &self.version
     }
 
     pub fn source(&self) -> &Path {
@@ -140,7 +148,7 @@ impl Plugin for LoadedWasmPlugin {
         &self.version_string
     }
 
-    fn init(&mut self, _ctx: &dyn HostContext) -> Result<(), PluginError> {
+    fn init(&mut self, _ctx: &dyn PluginContext) -> Result<(), PluginError> {
         let mut inner = self
             .inner
             .lock()
@@ -160,7 +168,9 @@ impl Plugin for LoadedWasmPlugin {
         if let Ok(mut inner) = self.inner.lock() {
             let WasmInner { store, instance } = &mut *inner;
 
-            if let Ok(dispose_fn) = instance.get_typed_func::<(), ()>(&mut *store, "plugin_dispose") {
+            if let Ok(dispose_fn) =
+                instance.get_typed_func::<(), ()>(&mut *store, "plugin_dispose")
+            {
                 let _ = dispose_fn.call(&mut *store, ());
             }
         }

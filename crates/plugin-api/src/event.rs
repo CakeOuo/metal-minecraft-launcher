@@ -2,8 +2,6 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 /// 擦除后的事件负载：底层是 Arc<E>，可低成本克隆给多个订阅者。
-pub type ErasedEvent = Arc<dyn Any + Send + Sync>;
-
 pub trait Event: Any + Send + Sync + 'static {}
 impl<T: Any + Send + Sync + 'static> Event for T {}
 
@@ -19,6 +17,7 @@ pub enum DispatchMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriptionToken(pub u64);
 
+pub type ErasedEvent = Arc<dyn Any + Send + Sync>;
 
 /// 擦除后的事件处理器。
 pub trait EventHandler: Send + Sync {
@@ -30,7 +29,7 @@ where
     F: Fn(ErasedEvent) + Send + Sync,
 {
     fn handle(&self, event: ErasedEvent) {
-        self(event)
+        self(event);
     }
 }
 

@@ -14,12 +14,18 @@ impl ServiceRegistry {
     }
 
     pub fn register(&self, key: ServiceKey, service: ErasedService) {
-        let mut map = self.services.write().expect("service registry lock poisoned");
+        let mut map = self
+            .services
+            .write()
+            .expect("service registry lock poisoned");
         map.insert(key, service);
     }
 
     pub fn get(&self, key: &ServiceKey) -> ServiceLookup {
-        let map = self.services.read().expect("service registry lock poisoned");
+        let map = self
+            .services
+            .read()
+            .expect("service registry lock poisoned");
         match map.get(key) {
             Some(service) => ServiceLookup::Ready(Arc::clone(service)),
             None => ServiceLookup::NotFound,
@@ -27,7 +33,10 @@ impl ServiceRegistry {
     }
 
     pub fn unregister(&self, key: &ServiceKey) -> Option<ErasedService> {
-        let mut map = self.services.write().expect("service registry lock poisoned");
+        let mut map = self
+            .services
+            .write()
+            .expect("service registry lock poisoned");
         map.remove(key)
     }
 }

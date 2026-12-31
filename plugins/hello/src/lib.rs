@@ -1,24 +1,17 @@
 #![allow(unsafe_code)]
 
-use plugin_api::{HostContext, Plugin, PluginError, PluginId};
+use plugin_api::{Plugin, PluginContext, PluginError};
 
+#[derive(Default)]
 struct HelloPlugin;
 
 impl Plugin for HelloPlugin {
-    fn id(&self) -> PluginId {
-        PluginId::new("hello")
-    }
-
-    fn name(&self) -> &str {
-        "Hello Plugin"
-    }
-
-    fn version(&self) -> &str {
-        "0.1.0"
-    }
-
-    fn init(&mut self, _ctx: &dyn HostContext) -> Result<(), PluginError> {
-        println!("[hello-plugin] plugin initialized");
+    fn init(&mut self, ctx: &dyn PluginContext) -> Result<(), PluginError> {
+        println!(
+            "[hello-plugin] plugin initialized (id={}, config={})",
+            ctx.id(),
+            ctx.config_dir().display()
+        );
         Ok(())
     }
 
@@ -27,7 +20,4 @@ impl Plugin for HelloPlugin {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "Rust" fn create_plugin() -> *mut dyn Plugin {
-    Box::into_raw(Box::new(HelloPlugin))
-}
+plugin_api::export_plugin!(HelloPlugin);

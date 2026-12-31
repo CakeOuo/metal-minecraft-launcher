@@ -31,6 +31,9 @@ pub enum HostError {
     #[error("plugin at `{0}` returned a null pointer")]
     NullPluginPointer(PathBuf),
 
+    #[error("plugin at `{0}` returned an empty id")]
+    MissingPluginId(PathBuf),
+
     #[error("duplicate plugin id `{0}`")]
     DuplicatePlugin(PluginId),
 
@@ -63,15 +66,12 @@ pub enum HostError {
         error: PluginError,
     },
 
-    #[error("plugin `{plugin}` metadata does not match manifest id `{manifest_id}`")]
-    MetadataMismatch {
-        plugin: PluginId,
-        manifest_id: PluginId,
-    },
-
     #[error("plugin `{0}` is a WASM plugin, but host was built without `wasm` feature")]
     WasmDisabled(PluginId),
 
     #[error("wasm error for plugin `{plugin}`: {message}")]
     Wasm { plugin: PluginId, message: String },
+
+    #[error("internal host error: {0}")]
+    Other(String),
 }

@@ -14,10 +14,15 @@ impl ApiVersion {
         let mut parts = input.split('.');
         let major = parts.next()?.trim().parse().ok()?;
         let minor = parts.next()?.trim().parse().ok()?;
-        let _patch = parts.next();
+
+        if let Some(patch) = parts.next() {
+            let _: u32 = patch.trim().parse().ok()?;
+        }
+
         if parts.next().is_some() {
             return None;
         }
+
         Some(Self { major, minor })
     }
 

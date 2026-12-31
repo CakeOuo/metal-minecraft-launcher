@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::capability::PluginCapability;
-use crate::context::HostContext;
+use crate::context::PluginContext;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PluginId(pub String);
@@ -41,21 +41,32 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
+/// 插件实现契约。
+///
+/// 有 `plugin.toml` 时，宿主以清单为权威元数据；
+/// 这里的 `id/name/version/dependencies/capabilities` 只作为无清单裸动态库的兼容回退。
 pub trait Plugin: Send + Sync {
-    fn id(&self) -> PluginId;
-    fn name(&self) -> &str;
-    fn version(&self) -> &str;
+    fn id(&self) -> PluginId {
+        PluginId::new("")
+    }
+
+    fn name(&self) -> &str {
+        ""
+    }
+
+    fn version(&self) -> &str {
+        "0.0.0"
+    }
 
     fn dependencies(&self) -> &[PluginId] {
         &[]
     }
 
-    /// 插件自身声明需要的能力；清单校验后可与此做一致性检查。
     fn capabilities(&self) -> &[PluginCapability] {
         &[]
     }
 
-    fn init(&mut self, ctx: &dyn HostContext) -> Result<(), PluginError>;
+    fn init(&mut self, ctx: &dyn PluginContext) -> Result<(), PluginError>;
 
     fn dispose(&mut self);
 }

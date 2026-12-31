@@ -10,8 +10,8 @@ mod registry;
 mod wasm;
 
 pub use error::HostError;
-pub use host::{HostContextImpl, HostPaths, PluginHost};
-pub use lifecycle::{dispose_all, init_all, LoadedPlugin};
+pub use host::{HostPaths, HostShared, PluginHost, ScopedHostContext};
+pub use lifecycle::{dispose_all, init_all, LoadedPlugin, PluginBackend};
 pub use loader::scan_plugin_files;
 pub use native::LoadedNativePlugin;
 pub use package::{discover_packages, ResolvedPackage};

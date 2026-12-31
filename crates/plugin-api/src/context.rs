@@ -1,20 +1,24 @@
 use std::path::PathBuf;
 
+use crate::capability::PluginCapability;
 use crate::event::EventBus;
 use crate::plugin::PluginId;
 use crate::service::{ErasedService, ServiceKey, ServiceLookup};
 
-/// 插件与内核之间唯一的桥梁。
-pub trait HostContext: Send + Sync {
+/// 绑定到具体插件的上下文。
+/// 插件只能通过它访问事件总线、服务注册表、自身配置/数据目录和已授予能力。
+pub trait PluginContext: Send + Sync {
+    fn id(&self) -> &PluginId;
+
+    fn config_dir(&self) -> PathBuf;
+
+    fn data_dir(&self) -> PathBuf;
+
     fn event_bus(&self) -> &dyn EventBus;
 
     fn register_service(&self, key: ServiceKey, service: ErasedService);
 
     fn get_service(&self, key: &ServiceKey) -> ServiceLookup;
 
-    /// 该插件的用户配置目录，由宿主统一创建。
-    fn plugin_config_dir(&self, id: &PluginId) -> PathBuf;
-
-    /// 该插件的持久化数据目录，由宿主统一创建。
-    fn plugin_data_dir(&self, id: &PluginId) -> PathBuf;
+    fn has_capability(&self, capability: PluginCapability) -> bool;
 }

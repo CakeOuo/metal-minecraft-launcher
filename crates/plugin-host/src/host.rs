@@ -5,10 +5,10 @@ use std::sync::Arc;
 use dependency_resolver::{PluginDep, PluginSpec};
 use event_bus::TokioEventBus;
 use plugin_api::{
-    ErasedService, EventBus, HostContext, PluginId, ServiceKey, ServiceLookup,
+    ErasedService, EventBus, PluginCapability, PluginContext, PluginId, ServiceKey, ServiceLookup,
 };
-use plugin_manifest::{current_target, PluginKind};
-use semver::{Version, VersionReq};
+use plugin_manifest::PluginKind;
+use semver::VersionReq;
 
 use crate::error::HostError;
 use crate::lifecycle::{dispose_all, init_all, LoadedPlugin};
@@ -58,30 +58,58 @@ impl HostPaths {
 }
 
 #[derive(Clone)]
-pub struct HostContextImpl {
+pub struct HostShared {
+    pub event_bus: Arc<TokioEventBus>,
+    pub registry: Arc<ServiceRegistry>,
+    pub config_root: PathBuf,
+    pub data_root: PathBuf,
+}
+
+/// 绑定到某个插件的宿主上下文。
+pub struct ScopedHostContext {
+    id: PluginId,
     event_bus: Arc<TokioEventBus>,
     registry: Arc<ServiceRegistry>,
     config_dir: PathBuf,
     data_dir: PathBuf,
+    capabilities: Vec<PluginCapability>,
 }
 
-impl HostContextImpl {
+impl ScopedHostContext {
     pub fn new(
+        id: PluginId,
         event_bus: Arc<TokioEventBus>,
         registry: Arc<ServiceRegistry>,
         config_dir: PathBuf,
         data_dir: PathBuf,
+        capabilities: Vec<PluginCapability>,
     ) -> Self {
+        let _ = std::fs::create_dir_all(&config_dir);
+        let _ = std::fs::create_dir_all(&data_dir);
         Self {
+            id,
             event_bus,
             registry,
             config_dir,
             data_dir,
+            capabilities,
         }
     }
 }
 
-impl HostContext for HostContextImpl {
+impl PluginContext for ScopedHostContext {
+    fn id(&self) -> &PluginId {
+        &self.id
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.config_dir.clone()
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
     fn event_bus(&self) -> &dyn EventBus {
         self.event_bus.as_ref()
     }
@@ -94,16 +122,8 @@ impl HostContext for HostContextImpl {
         self.registry.get(key)
     }
 
-    fn plugin_config_dir(&self, id: &PluginId) -> PathBuf {
-        let dir = self.config_dir.join(id.as_str());
-        let _ = std::fs::create_dir_all(&dir);
-        dir
-    }
-
-    fn plugin_data_dir(&self, id: &PluginId) -> PathBuf {
-        let dir = self.data_dir.join(id.as_str());
-        let _ = std::fs::create_dir_all(&dir);
-        dir
+    fn has_capability(&self, capability: PluginCapability) -> bool {
+        self.capabilities.contains(&capability)
     }
 }
 
@@ -153,13 +173,13 @@ impl PluginHost {
                 Some(manifest) => match manifest.kind {
                     PluginKind::Native => {
                         let native = LoadedNativePlugin::load(&package)?;
-                        LoadedPlugin::Native(native)
+                        LoadedPlugin::from_native(native)
                     }
                     PluginKind::Wasm => {
                         #[cfg(feature = "wasm")]
                         {
                             let wasm = LoadedWasmPlugin::load(&package)?;
-                            LoadedPlugin::Wasm(wasm)
+                            LoadedPlugin::from_wasm(wasm)
                         }
                         #[cfg(not(feature = "wasm"))]
                         {
@@ -169,23 +189,11 @@ impl PluginHost {
                 },
                 None => {
                     let native = LoadedNativePlugin::load_raw(&package.entry_path)?;
-                    LoadedPlugin::Native(native)
+                    LoadedPlugin::from_native(native)
                 }
             };
 
-            let id = loaded_plugin.id();
-
-            // 清单里的 id 是依赖解析使用的键；它必须与插件运行时声明的 id 一致，
-            // 否则后面的拓扑排序结果会找不到对应的已加载插件。
-            if let Some(manifest) = loaded_plugin.manifest() {
-                if manifest.id != id {
-                    return Err(HostError::MetadataMismatch {
-                        plugin: id,
-                        manifest_id: manifest.id.clone(),
-                    });
-                }
-            }
-
+            let id = loaded_plugin.id().clone();
             if !seen.insert(id.clone()) {
                 return Err(HostError::DuplicatePlugin(id));
             }
@@ -205,8 +213,6 @@ impl PluginHost {
                     dependencies: deps,
                 }
             } else {
-                let version = Version::parse(loaded_plugin.plugin().version())
-                    .unwrap_or_else(|_| Version::new(0, 0, 0));
                 let deps = loaded_plugin
                     .plugin()
                     .dependencies()
@@ -217,8 +223,8 @@ impl PluginHost {
                     })
                     .collect();
                 PluginSpec {
-                    id,
-                    version,
+                    id: loaded_plugin.id().clone(),
+                    version: loaded_plugin.version().clone(),
                     dependencies: deps,
                 }
             };
@@ -230,25 +236,27 @@ impl PluginHost {
         let order = dependency_resolver::resolve(specs)?;
 
         let mut by_id: HashMap<PluginId, LoadedPlugin> =
-            loaded.into_iter().map(|p| (p.id(), p)).collect();
+            loaded.into_iter().map(|p| (p.id().clone(), p)).collect();
 
         let ordered_plugins: Vec<LoadedPlugin> = order
             .iter()
             .map(|id| {
-                by_id
-                    .remove(id)
-                    .expect("plugin id from resolver must exist in loaded map")
+                by_id.remove(id).ok_or_else(|| {
+                    HostError::Other(format!(
+                        "plugin `{id}` missing after dependency resolution"
+                    ))
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let ctx = HostContextImpl::new(
-            Arc::clone(&self.event_bus),
-            Arc::clone(&self.registry),
-            paths.config_dir.clone(),
-            paths.data_dir.clone(),
-        );
+        let shared = HostShared {
+            event_bus: Arc::clone(&self.event_bus),
+            registry: Arc::clone(&self.registry),
+            config_root: paths.config_dir.clone(),
+            data_root: paths.data_dir.clone(),
+        };
 
-        let initialized = init_all(ordered_plugins, &ctx)?;
+        let initialized = init_all(ordered_plugins, &shared)?;
         self.plugins = initialized;
 
         Ok(order)
@@ -269,9 +277,4 @@ impl Drop for PluginHost {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-#[allow(dead_code)]
-fn _keep_current_target_used() -> String {
-    current_target()
 }

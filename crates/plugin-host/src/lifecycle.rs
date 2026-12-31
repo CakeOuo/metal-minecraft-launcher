@@ -1,51 +1,95 @@
-use plugin_api::HostContext;
+use std::sync::Arc;
+
+use plugin_api::{Plugin, PluginCapability, PluginId};
+use plugin_manifest::ValidatedManifest;
+use semver::Version;
 
 use crate::error::HostError;
+use crate::host::{HostShared, ScopedHostContext};
+use crate::native::LoadedNativePlugin;
 #[cfg(feature = "wasm")]
 use crate::wasm::LoadedWasmPlugin;
-use crate::native::LoadedNativePlugin;
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginState {
-    Loaded,
-    Active,
-    Disposed,
-}
-
-/// 统一包装原生与 WASM 插件。
-pub enum LoadedPlugin {
+pub enum PluginBackend {
     Native(LoadedNativePlugin),
     #[cfg(feature = "wasm")]
     Wasm(LoadedWasmPlugin),
 }
 
+pub struct LoadedPlugin {
+    id: PluginId,
+    name: String,
+    version: Version,
+    manifest: Option<ValidatedManifest>,
+    backend: PluginBackend,
+}
+
 impl LoadedPlugin {
-    pub fn plugin(&self) -> &dyn plugin_api::Plugin {
-        match self {
-            Self::Native(p) => p.plugin(),
-            #[cfg(feature = "wasm")]
-            Self::Wasm(p) => p,
+    pub fn from_native(native: LoadedNativePlugin) -> Self {
+        let id = native.id().clone();
+        let name = native.name().to_string();
+        let version = native.version().clone();
+        let manifest = native.manifest().cloned();
+
+        Self {
+            id,
+            name,
+            version,
+            manifest,
+            backend: PluginBackend::Native(native),
         }
     }
 
-    pub fn plugin_mut(&mut self) -> &mut dyn plugin_api::Plugin {
-        match self {
-            Self::Native(p) => p.plugin_mut(),
-            #[cfg(feature = "wasm")]
-            Self::Wasm(p) => p,
+    #[cfg(feature = "wasm")]
+    pub fn from_wasm(wasm: LoadedWasmPlugin) -> Self {
+        let manifest = wasm.manifest().clone();
+
+        Self {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            manifest: Some(manifest),
+            backend: PluginBackend::Wasm(wasm),
         }
     }
 
-    pub fn id(&self) -> plugin_api::PluginId {
-        self.plugin().id()
+    pub fn id(&self) -> &PluginId {
+        &self.id
     }
 
-    pub fn manifest(&self) -> Option<&plugin_manifest::ValidatedManifest> {
-        match self {
-            Self::Native(p) => p.manifest(),
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    pub fn manifest(&self) -> Option<&ValidatedManifest> {
+        self.manifest.as_ref()
+    }
+
+    pub fn capabilities(&self) -> Vec<PluginCapability> {
+        if let Some(manifest) = &self.manifest {
+            manifest.capabilities.clone()
+        } else {
+            self.plugin().capabilities().to_vec()
+        }
+    }
+
+    pub fn plugin(&self) -> &dyn Plugin {
+        match &self.backend {
+            PluginBackend::Native(native) => native.plugin(),
             #[cfg(feature = "wasm")]
-            Self::Wasm(p) => Some(p.manifest()),
+            PluginBackend::Wasm(wasm) => wasm,
+        }
+    }
+
+    pub fn plugin_mut(&mut self) -> &mut dyn Plugin {
+        match &mut self.backend {
+            PluginBackend::Native(native) => native.plugin_mut(),
+            #[cfg(feature = "wasm")]
+            PluginBackend::Wasm(wasm) => wasm,
         }
     }
 }
@@ -53,33 +97,28 @@ impl LoadedPlugin {
 /// 按拓扑顺序初始化；中途失败则逆序 dispose 已初始化插件。
 pub fn init_all(
     ordered_plugins: Vec<LoadedPlugin>,
-    ctx: &dyn HostContext,
+    shared: &HostShared,
 ) -> Result<Vec<LoadedPlugin>, HostError> {
     let mut initialized: Vec<LoadedPlugin> = Vec::with_capacity(ordered_plugins.len());
 
     for mut plugin in ordered_plugins {
-        let id = plugin.id();
+        let id = plugin.id().clone();
+        let capabilities = plugin.capabilities();
 
-        if let Some(manifest) = plugin.manifest() {
-            if manifest.id != id {
-                for mut done in initialized.into_iter().rev() {
-                    done.plugin_mut().dispose();
-                }
-                return Err(HostError::MetadataMismatch {
-                    plugin: id,
-                    manifest_id: manifest.id.clone(),
-                });
-            }
-        }
+        let ctx = ScopedHostContext::new(
+            id.clone(),
+            Arc::clone(&shared.event_bus),
+            Arc::clone(&shared.registry),
+            shared.config_root.join(id.as_str()),
+            shared.data_root.join(id.as_str()),
+            capabilities,
+        );
 
-        if let Err(error) = plugin.plugin_mut().init(ctx) {
+        if let Err(error) = plugin.plugin_mut().init(&ctx) {
             for mut done in initialized.into_iter().rev() {
                 done.plugin_mut().dispose();
             }
-            return Err(HostError::PluginInit {
-                plugin: id,
-                error,
-            });
+            return Err(HostError::PluginInit { plugin: id, error });
         }
 
         initialized.push(plugin);
