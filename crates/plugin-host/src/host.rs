@@ -174,6 +174,18 @@ impl PluginHost {
             };
 
             let id = loaded_plugin.id();
+
+            // 清单里的 id 是依赖解析使用的键；它必须与插件运行时声明的 id 一致，
+            // 否则后面的拓扑排序结果会找不到对应的已加载插件。
+            if let Some(manifest) = loaded_plugin.manifest() {
+                if manifest.id != id {
+                    return Err(HostError::MetadataMismatch {
+                        plugin: id,
+                        manifest_id: manifest.id.clone(),
+                    });
+                }
+            }
+
             if !seen.insert(id.clone()) {
                 return Err(HostError::DuplicatePlugin(id));
             }

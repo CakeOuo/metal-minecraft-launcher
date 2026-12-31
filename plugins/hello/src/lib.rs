@@ -6,7 +6,7 @@ struct HelloPlugin;
 
 impl Plugin for HelloPlugin {
     fn id(&self) -> PluginId {
-        PluginId::new("hello-plugin")
+        PluginId::new("hello")
     }
 
     fn name(&self) -> &str {
