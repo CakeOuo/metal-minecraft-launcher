@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 plugin-api.workspace = true
+plugin-macros.workspace = true
 
 [lints]
 workspace = true

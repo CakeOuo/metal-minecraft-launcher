@@ -151,6 +151,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth"
+version = "1.100.1"
+dependencies = [
+ "plugin-api",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -676,6 +683,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "download"
+version = "1.100.1"
+dependencies = [
+ "plugin-api",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -975,6 +989,14 @@ name = "hello-plugin"
 version = "1.100.1"
 dependencies = [
  "plugin-api",
+ "plugin-macros",
+]
+
+[[package]]
+name = "hello-wasm"
+version = "1.100.1"
+dependencies = [
+ "plugin-api",
 ]
 
 [[package]]
@@ -1226,14 +1248,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "launcher"
+name = "launch"
 version = "1.100.1"
 dependencies = [
  "plugin-api",
+]
+
+[[package]]
+name = "launcher"
+version = "1.100.1"
+dependencies = [
+ "launcher-contract",
+ "plugin-api",
  "plugin-host",
+ "serde",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "launcher-contract"
+version = "1.100.1"
+dependencies = [
+ "async-trait",
+ "plugin-api",
+ "serde",
 ]
 
 [[package]]
@@ -1505,6 +1546,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-macros"
+version = "1.100.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "plugin-manifest"
 version = "1.100.1"
 dependencies = [
@@ -1523,7 +1573,6 @@ dependencies = [
  "plugin-api",
  "plugin-manifest",
  "semver",
- "serde",
  "thiserror 2.0.21",
  "toml",
  "zip",
@@ -2240,6 +2289,13 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ui-tui"
+version = "1.100.1"
+dependencies = [
+ "plugin-api",
+]
 
 [[package]]
 name = "unicode-ident"

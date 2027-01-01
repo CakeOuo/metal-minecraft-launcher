@@ -1,12 +1,20 @@
 mod cli;
+mod config;
 
-use cli::Args;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cli::CliOverrides;
+use config::RuntimeConfig;
+use launcher_contract::ShutdownRequestedEvent;
+use plugin_api::EventBusExt;
 use plugin_host::{HostPaths, PluginHost};
 use tracing_subscriber::EnvFilter;
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,plugin_host=debug,event_bus=debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("info,plugin_host=debug,event_bus=debug,launcher=debug")
+    });
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -18,12 +26,28 @@ fn init_tracing() {
 async fn main() {
     init_tracing();
 
-    let args = Args::parse();
+    let overrides = CliOverrides::parse();
+    let default_cfg_path = PathBuf::from("runtime/config.toml");
+    let cfg_path = overrides
+        .config_path
+        .clone()
+        .unwrap_or(default_cfg_path);
+
+    let base_cfg = match RuntimeConfig::load_optional(&cfg_path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to load runtime config");
+            std::process::exit(1);
+        }
+    };
+
+    let cfg = overrides.apply_to(base_cfg);
+
     let paths = HostPaths::new(
-        &args.plugins_dir,
-        &args.cache_dir,
-        &args.config_dir,
-        &args.data_dir,
+        &cfg.plugins_dir,
+        &cfg.cache_dir,
+        &cfg.config_dir,
+        &cfg.data_dir,
     );
 
     tracing::info!(
@@ -31,27 +55,58 @@ async fn main() {
         cache_dir = %paths.cache_dir.display(),
         config_dir = %paths.config_dir.display(),
         data_dir = %paths.data_dir.display(),
+        strict_plugins = cfg.strict_plugins,
         "MetalMinecraftLauncher starting"
     );
 
     let mut host = PluginHost::new();
 
-    let order = match host.load_all(&paths) {
-        Ok(order) => order,
+    // 订阅 ShutdownRequestedEvent，让 UI 插件可以请求优雅退出
+    let shutdown_notify = Arc::new(tokio::sync::Notify::new());
+    let notify_for_event = Arc::clone(&shutdown_notify);
+
+    host.event_bus()
+        .subscribe::<ShutdownRequestedEvent, _>(move |event| {
+            tracing::info!(reason = ?event.reason, "shutdown requested via event bus");
+            notify_for_event.notify_one();
+        });
+
+    let report = match host.load_all_with_report(&paths, cfg.strict_plugins) {
+        Ok(report) => report,
         Err(err) => {
             tracing::error!(error = %err, "failed to load plugins");
             std::process::exit(1);
         }
     };
 
-    let names: Vec<&str> = order.iter().map(|id| id.as_str()).collect();
-    tracing::info!(?names, "plugins initialized");
+    for diag in &report.diagnostics {
+        tracing::warn!(
+            source = %diag.source.display(),
+            plugin_id = ?diag.id.as_ref().map(|id| id.as_str()),
+            status = ?diag.status,
+            "plugin diagnostic"
+        );
+    }
 
-    // 空白外壳：等待退出信号。
-    // 后续接入 UI 插件后，可由 UI 插件通过事件通知宿主退出。
-    match tokio::signal::ctrl_c().await {
-        Ok(()) => tracing::info!("shutdown signal received"),
-        Err(err) => tracing::error!(error = %err, "failed to listen for ctrl-c"),
+    let active_names: Vec<&str> = report.active.iter().map(|id| id.as_str()).collect();
+    tracing::info!(
+        active = ?active_names,
+        order = ?report.order.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        rejected = report.diagnostics.len(),
+        "plugins initialized"
+    );
+
+    // 空白外壳：等待 Ctrl+C 或 ShutdownRequestedEvent
+    tokio::select! {
+        res = tokio::signal::ctrl_c() => {
+            match res {
+                Ok(()) => tracing::info!("shutdown signal received (ctrl-c)"),
+                Err(err) => tracing::error!(error = %err, "failed to listen for ctrl-c"),
+            }
+        }
+        _ = shutdown_notify.notified() => {
+            tracing::info!("shutdown signal received (event)");
+        }
     }
 
     host.shutdown();

@@ -11,12 +11,16 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/plugin-manifest/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/plugin-packager/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/plugins/hello/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/launcher-contract/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/plugin-macros/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/plugins/hello-wasm/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/plugins/auth" />
       <excludeFolder url="file://$MODULE_DIR$/plugins/download" />
       <excludeFolder url="file://$MODULE_DIR$/plugins/launch" />
       <excludeFolder url="file://$MODULE_DIR$/plugins/ui-tui" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
       <excludeFolder url="file://$MODULE_DIR$/runtime" />
+      <excludeFolder url="file://$MODULE_DIR$/dist" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />

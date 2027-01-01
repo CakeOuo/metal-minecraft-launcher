@@ -1,9 +1,26 @@
-/target
-**/target/
-Cargo.lock
-/.idea
-/.vscode
-/runtime
-/dist
-*.mmlp
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Cargo-local temp dir (keeps MSVC debug records writable; see .cargo/config.toml)
+/.cargo/tmp/*
+!/.cargo/tmp/.gitkeep
+
+# Runtime data & plugin cache
+/runtime/
 *.cwasm
+*.mmlp
+*.mmlp.tmp
+
+# Local packaging output
+/dist/
+
+# IDE / editor
+.idea/
+.vscode/
+*.iml
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

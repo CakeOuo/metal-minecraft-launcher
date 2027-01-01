@@ -2,17 +2,21 @@
 resolver = "3"
 members = [
     "crates/plugin-api",
+    "crates/launcher-contract",
     "crates/plugin-manifest",
     "crates/event-bus",
     "crates/dependency-resolver",
+    "crates/plugin-macros",
     "crates/plugin-host",
     "crates/plugin-packager",
     "crates/launcher",
     "plugins/hello",
-    #"plugins/auth",
-    #"plugins/download",
-    #"plugins/launch",
-    #"plugins/ui-tui",
+    "plugins/hello-wasm",
+    "plugins/auth",
+    "plugins/download",
+    "plugins/launch",
+    "plugins/ui-tui",
+    #"plugins/hello-wasm",
 ]
 
 [workspace.package]
@@ -24,9 +28,11 @@ license = "MIT"
 
 [workspace.dependencies]
 plugin-api = { path = "crates/plugin-api" }
+launcher-contract = { path = "crates/launcher-contract" }
 plugin-manifest = { path = "crates/plugin-manifest" }
 event-bus = { path = "crates/event-bus" }
 dependency-resolver = { path = "crates/dependency-resolver" }
+plugin-macros = { path = "crates/plugin-macros" }
 plugin-host = { path = "crates/plugin-host" }
 
 tokio = { version = "1", default-features = false, features = [
@@ -41,12 +47,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2"
 libloading = "0.8"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "0.8"
 semver = "1"
 zip = "2"
 sha2 = "0.10"
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }
+async-trait = "0.1"
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
 wasmtime = "27"
 wasmtime-wasi = "27"
 

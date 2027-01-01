@@ -1,0 +1,10 @@
+[plugin]
+id = "hello-wasm"
+name = "Hello WASM Plugin"
+version = "0.1.0"
+api_version = "0.1"
+kind = "wasm"
+entry = "bin/hello_wasm.wasm"
+target = "wasm32-wasip1"
+description = "Minimal WASM demo plugin"
+capabilities = []

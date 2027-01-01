@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command as ProcessCommand;
 
 use clap::{Parser, Subcommand};
 use plugin_manifest::{current_target, PluginKind, PluginManifest, ValidatedManifest};
+use semver::Version;
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-#[allow(dead_code)]
 #[derive(Debug, Error)]
 enum PackError {
     #[error("i/o error at `{path}`: {source}")]
@@ -29,7 +30,9 @@ enum PackError {
         source: zip::result::ZipError,
     },
 
-    #[error("missing build artifact for entry `{entry}` in `{dir}` (tried target dir `{target_dir}`)")]
+    #[error(
+        "missing build artifact for entry `{entry}` in `{dir}` (tried target dir `{target_dir}`)"
+    )]
     MissingArtifact {
         dir: PathBuf,
         entry: String,
@@ -42,19 +45,39 @@ enum PackError {
     #[error("archive missing plugin.toml")]
     MissingPackagedManifest,
 
-    #[error("{0}")]
-    Other(String),
+    #[error("cargo build failed: {0}")]
+    BuildFailed(String),
+
+    #[error("target already exists: `{0}` (use --force to overwrite)")]
+    AlreadyExists(PathBuf),
+
+    #[error("invalid install path `{0}`")]
+    InvalidInstallPath(PathBuf),
+
+    #[error("plugin `{plugin}` depends on missing plugin `{dependency}`")]
+    MissingDependency { plugin: String, dependency: String },
+
+    #[error("plugin `{plugin}` requires `{dependency}` {required}, but found `{found}`")]
+    DependencyVersionMismatch {
+        plugin: String,
+        dependency: String,
+        required: String,
+        found: String,
+    },
 }
 
 #[derive(Parser)]
-#[command(name = "plugin-packager", about = "Package and inspect .mmlp Minecraft launcher plugins")]
+#[command(
+    name = "plugin-packager",
+    about = "Package and inspect .mmlp Minecraft launcher plugins"
+)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: PackCommand,
 }
 
 #[derive(Subcommand)]
-enum Command {
+enum PackCommand {
     /// Validate plugin.toml and entry metadata
     Validate {
         /// Plugin source directory containing plugin.toml
@@ -62,6 +85,9 @@ enum Command {
         /// Override target triple for validation (defaults to current host)
         #[arg(long)]
         target: Option<String>,
+        /// Optional plugins source dir to verify declared dependencies
+        #[arg(long)]
+        plugins_dir: Option<PathBuf>,
     },
     /// Pack a plugin directory into a .mmlp archive
     Pack {
@@ -73,31 +99,67 @@ enum Command {
         /// Cargo profile dir to search for build artifacts
         #[arg(long, default_value = "release")]
         profile: String,
-        /// Explicit Cargo target directory (default: <dir>/target or workspace target)
+        /// Explicit Cargo target directory
         #[arg(long)]
         target_dir: Option<PathBuf>,
         /// Override validation target
         #[arg(long)]
         target: Option<String>,
+        /// Run `cargo build` before packaging
+        #[arg(long)]
+        build: bool,
     },
     /// Inspect a .mmlp/.zip archive
-    Inspect {
-        archive: PathBuf,
+    Inspect { archive: PathBuf },
+    /// Install a .mmlp/.zip or plugin directory into runtime/plugins
+    Install {
+        path: PathBuf,
+        #[arg(long, default_value = "runtime/plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value = "release")]
+        profile: String,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        build: bool,
     },
 }
 
 fn main() {
     let cli = Cli::parse();
+
     let result = match cli.command {
-        Command::Validate { dir, target } => cmd_validate(&dir, target.as_deref()),
-        Command::Pack {
+        PackCommand::Validate {
+            dir,
+            target,
+            plugins_dir,
+        } => cmd_validate(&dir, target.as_deref(), plugins_dir.as_deref()).map(|_| ()),
+        PackCommand::Pack {
             dir,
             output,
             profile,
             target_dir,
             target,
-        } => cmd_pack(&dir, output, &profile, target_dir, target.as_deref()),
-        Command::Inspect { archive } => cmd_inspect(&archive),
+            build,
+        } => cmd_pack(&dir, output, &profile, target_dir, target.as_deref(), build).map(|_| ()),
+        PackCommand::Inspect { archive } => cmd_inspect(&archive),
+        PackCommand::Install {
+            path,
+            plugins_dir,
+            force,
+            profile,
+            target,
+            build,
+        } => cmd_install(
+            &path,
+            &plugins_dir,
+            force,
+            &profile,
+            target.as_deref(),
+            build,
+        ),
     };
 
     if let Err(err) = result {
@@ -115,35 +177,16 @@ fn read_manifest(dir: &Path, target_override: Option<&str>) -> Result<ValidatedM
 
     let manifest = PluginManifest::from_toml_str(&text)?;
     let target = target_override
-        .map(|s| s.to_string())
+        .map(str::to_string)
         .unwrap_or_else(current_target);
 
     manifest.validate(&target).map_err(PackError::from)
 }
 
-fn cmd_validate(dir: &Path, target: Option<&str>) -> Result<(), PackError> {
-    let manifest = read_manifest(dir, target)?;
-    println!(
-        "OK: id={} version={} kind={:?} entry={} deps={}",
-        manifest.id,
-        manifest.version,
-        manifest.kind,
-        manifest.entry.display(),
-        manifest.dependencies.len()
-    );
-    Ok(())
-}
-
-fn cmd_inspect(archive_path: &Path) -> Result<(), PackError> {
-    let file = File::open(archive_path).map_err(|source| PackError::Io {
-        path: archive_path.to_path_buf(),
-        source,
-    })?;
-    let mut archive = ZipArchive::new(file).map_err(|source| PackError::Archive {
-        path: archive_path.to_path_buf(),
-        source,
-    })?;
-
+fn read_manifest_from_archive(
+    archive: &mut ZipArchive<File>,
+    archive_path: &Path,
+) -> Result<(String, ValidatedManifest), PackError> {
     let manifest_text = {
         let mut entry = archive
             .by_name("plugin.toml")
@@ -157,9 +200,115 @@ fn cmd_inspect(archive_path: &Path) -> Result<(), PackError> {
     };
 
     let parsed = PluginManifest::from_toml_str(&manifest_text)?;
-    println!("plugin.toml:\n{manifest_text}");
+    let validated = parsed.validate(&current_target())?;
 
+    Ok((manifest_text, validated))
+}
+
+fn cmd_validate(
+    dir: &Path,
+    target: Option<&str>,
+    plugins_dir: Option<&Path>,
+) -> Result<ValidatedManifest, PackError> {
+    let manifest = read_manifest(dir, target)?;
+
+    if let Some(pdir) = plugins_dir {
+        validate_dependencies_in_dir(&manifest, pdir)?;
+    }
+
+    println!(
+        "OK: id={} version={} kind={:?} entry={} deps={}",
+        manifest.id,
+        manifest.version,
+        manifest.kind,
+        manifest.entry.display(),
+        manifest.dependencies.len()
+    );
+
+    Ok(manifest)
+}
+
+fn validate_dependencies_in_dir(
+    manifest: &ValidatedManifest,
+    plugins_dir: &Path,
+) -> Result<(), PackError> {
+    let mut available: BTreeMap<String, Version> = BTreeMap::new();
+
+    if plugins_dir.is_dir() {
+        let entries = fs::read_dir(plugins_dir).map_err(|source| PackError::Io {
+            path: plugins_dir.to_path_buf(),
+            source,
+        })?;
+
+        for entry in entries {
+            let entry = entry.map_err(|source| PackError::Io {
+                path: plugins_dir.to_path_buf(),
+                source,
+            })?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+
+            let manifest_path = path.join("plugin.toml");
+            if !manifest_path.is_file() {
+                continue;
+            }
+
+            let text = fs::read_to_string(&manifest_path).map_err(|source| PackError::Io {
+                path: manifest_path.clone(),
+                source,
+            })?;
+            let parsed = PluginManifest::from_toml_str(&text)?;
+            let version = Version::parse(&parsed.plugin.version).map_err(|e| {
+                PackError::CargoManifest(
+                    manifest_path.clone(),
+                    format!("invalid version `{}`: {e}", parsed.plugin.version),
+                )
+            })?;
+            available.insert(parsed.plugin.id, version);
+        }
+    }
+
+    for (dep_id, req) in &manifest.dependencies {
+        match available.get(dep_id.as_str()) {
+            Some(found) => {
+                if !req.matches(found) {
+                    return Err(PackError::DependencyVersionMismatch {
+                        plugin: manifest.id.to_string(),
+                        dependency: dep_id.to_string(),
+                        required: req.to_string(),
+                        found: found.to_string(),
+                    });
+                }
+            }
+            None => {
+                return Err(PackError::MissingDependency {
+                    plugin: manifest.id.to_string(),
+                    dependency: dep_id.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn cmd_inspect(archive_path: &Path) -> Result<(), PackError> {
+    let file = File::open(archive_path).map_err(|source| PackError::Io {
+        path: archive_path.to_path_buf(),
+        source,
+    })?;
+    let mut archive = ZipArchive::new(file).map_err(|source| PackError::Archive {
+        path: archive_path.to_path_buf(),
+        source,
+    })?;
+
+    let (manifest_text, _validated) = read_manifest_from_archive(&mut archive, archive_path)?;
+
+    println!("plugin.toml:\n{manifest_text}");
     println!("entries:");
+
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|source| PackError::Archive {
             path: archive_path.to_path_buf(),
@@ -168,7 +317,6 @@ fn cmd_inspect(archive_path: &Path) -> Result<(), PackError> {
         println!("  {} ({} bytes)", entry.name(), entry.size());
     }
 
-    let _ = parsed;
     Ok(())
 }
 
@@ -178,8 +326,13 @@ fn cmd_pack(
     profile: &str,
     target_dir: Option<PathBuf>,
     target_override: Option<&str>,
-) -> Result<(), PackError> {
+    build: bool,
+) -> Result<PathBuf, PackError> {
     let manifest = read_manifest(dir, target_override)?;
+
+    if build {
+        run_cargo_build(dir, &manifest, profile)?;
+    }
 
     let output_path = output.unwrap_or_else(|| {
         PathBuf::from("dist").join(format!(
@@ -196,7 +349,6 @@ fn cmd_pack(
         })?;
     }
 
-    // 解析实际要放进归档的 entry 字节
     let source_entry = dir.join(&manifest.entry);
     let entry_bytes = if source_entry.is_file() {
         fs::read(&source_entry).map_err(|source| PackError::Io {
@@ -211,58 +363,21 @@ fn cmd_pack(
         })?
     };
 
-    let tmp_path = output_path.with_extension("mmlp.tmp");
-    {
-        let file = File::create(&tmp_path).map_err(|source| PackError::Io {
-            path: tmp_path.clone(),
+    let manifest_raw = fs::read_to_string(dir.join("plugin.toml")).map_err(|source| {
+        PackError::Io {
+            path: dir.join("plugin.toml"),
             source,
-        })?;
-        let mut zip = ZipWriter::new(file);
-        let options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated);
-
-        // 1. plugin.toml
-        let manifest_raw = fs::read_to_string(dir.join("plugin.toml")).map_err(|source| {
-            PackError::Io {
-                path: dir.join("plugin.toml"),
-                source,
-            }
-        })?;
-        zip.start_file("plugin.toml", options)
-            .map_err(|source| PackError::Archive {
-                path: tmp_path.clone(),
-                source,
-            })?;
-        zip.write_all(manifest_raw.as_bytes())
-            .map_err(|source| PackError::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
-
-        // 2. entry
-        let entry_zip_path = normalize_zip_path(&manifest.entry);
-        zip.start_file(&entry_zip_path, options)
-            .map_err(|source| PackError::Archive {
-                path: tmp_path.clone(),
-                source,
-            })?;
-        zip.write_all(&entry_bytes)
-            .map_err(|source| PackError::Io {
-                path: tmp_path.clone(),
-                source,
-            })?;
-
-        // 3. assets/（可选）
-        let assets_dir = dir.join("assets");
-        if assets_dir.is_dir() {
-            add_dir_recursive(&mut zip, &assets_dir, "assets", options, &tmp_path)?;
         }
+    })?;
 
-        zip.finish().map_err(|source| PackError::Archive {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    }
+    let tmp_path = output_path.with_extension("mmlp.tmp");
+    write_archive(
+        &tmp_path,
+        manifest_raw.as_bytes(),
+        &normalize_zip_path(&manifest.entry),
+        &entry_bytes,
+        &dir.join("assets"),
+    )?;
 
     if output_path.exists() {
         fs::remove_file(&output_path).map_err(|source| PackError::Io {
@@ -270,6 +385,7 @@ fn cmd_pack(
             source,
         })?;
     }
+
     fs::rename(&tmp_path, &output_path).map_err(|source| PackError::Io {
         path: output_path.clone(),
         source,
@@ -283,13 +399,185 @@ fn cmd_pack(
             .map(|m| m.len())
             .unwrap_or_default()
     );
+
+    Ok(output_path)
+}
+
+fn write_archive(
+    tmp_path: &Path,
+    manifest_raw: &[u8],
+    entry_zip_path: &str,
+    entry_bytes: &[u8],
+    assets_dir: &Path,
+) -> Result<(), PackError> {
+    let file = File::create(tmp_path).map_err(|source| PackError::Io {
+        path: tmp_path.to_path_buf(),
+        source,
+    })?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    write_bytes_to_zip(&mut zip, "plugin.toml", manifest_raw, options, tmp_path)?;
+    write_bytes_to_zip(&mut zip, entry_zip_path, entry_bytes, options, tmp_path)?;
+
+    if assets_dir.is_dir() {
+        add_dir_recursive(&mut zip, assets_dir, "assets", options, tmp_path)?;
+    }
+
+    zip.finish().map_err(|source| PackError::Archive {
+        path: tmp_path.to_path_buf(),
+        source,
+    })?;
+
+    Ok(())
+}
+
+fn write_bytes_to_zip(
+    zip: &mut ZipWriter<File>,
+    name: &str,
+    bytes: &[u8],
+    options: SimpleFileOptions,
+    tmp_path: &Path,
+) -> Result<(), PackError> {
+    zip.start_file(name, options)
+        .map_err(|source| PackError::Archive {
+            path: tmp_path.to_path_buf(),
+            source,
+        })?;
+
+    zip.write_all(bytes).map_err(|source| PackError::Io {
+        path: tmp_path.to_path_buf(),
+        source,
+    })?;
+
+    Ok(())
+}
+
+fn run_cargo_build(
+    dir: &Path,
+    manifest: &ValidatedManifest,
+    profile: &str,
+) -> Result<(), PackError> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let mut cmd = ProcessCommand::new(cargo);
+    cmd.arg("build");
+    cmd.arg("--manifest-path").arg(dir.join("Cargo.toml"));
+
+    let cargo_profile = match profile {
+        "debug" | "dev" => "dev",
+        other => other,
+    };
+
+    if cargo_profile != "dev" {
+        cmd.arg("--profile").arg(cargo_profile);
+    }
+
+    if matches!(manifest.kind, PluginKind::Wasm) {
+        cmd.arg("--target").arg("wasm32-wasip1");
+    }
+
+    let status = cmd.status().map_err(|source| PackError::Io {
+        path: dir.join("Cargo.toml"),
+        source,
+    })?;
+
+    if !status.success() {
+        return Err(PackError::BuildFailed(format!(
+            "cargo build failed for `{}`",
+            dir.display()
+        )));
+    }
+
+    Ok(())
+}
+
+fn cmd_install(
+    path: &Path,
+    plugins_dir: &Path,
+    force: bool,
+    profile: &str,
+    target_override: Option<&str>,
+    build: bool,
+) -> Result<(), PackError> {
+    fs::create_dir_all(plugins_dir).map_err(|source| PackError::Io {
+        path: plugins_dir.to_path_buf(),
+        source,
+    })?;
+
+    if path.is_dir() {
+        let manifest = read_manifest(path, target_override)?;
+        let output = plugins_dir.join(format!(
+            "{}-{}.mmlp",
+            manifest.id.as_str(),
+            manifest.version
+        ));
+
+        if output.exists() && !force {
+            return Err(PackError::AlreadyExists(output));
+        }
+
+        cmd_pack(path, Some(output), profile, None, target_override, build)?;
+        return Ok(());
+    }
+
+    if !path.is_file() {
+        return Err(PackError::InvalidInstallPath(path.to_path_buf()));
+    }
+
+    let file = File::open(path).map_err(|source| PackError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut archive = ZipArchive::new(file).map_err(|source| PackError::Archive {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    let (_manifest_text, validated) = read_manifest_from_archive(&mut archive, path)?;
+
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| PackError::InvalidInstallPath(path.to_path_buf()))?;
+    let dest = plugins_dir.join(file_name);
+
+    if dest.exists() && !force {
+        return Err(PackError::AlreadyExists(dest));
+    }
+
+    let tmp_name = format!("{}.tmp", dest.file_name().unwrap().to_string_lossy());
+    let tmp = plugins_dir.join(tmp_name);
+
+    fs::copy(path, &tmp).map_err(|source| PackError::Io {
+        path: tmp.clone(),
+        source,
+    })?;
+
+    if dest.exists() {
+        fs::remove_file(&dest).map_err(|source| PackError::Io {
+            path: dest.clone(),
+            source,
+        })?;
+    }
+
+    fs::rename(&tmp, &dest).map_err(|source| PackError::Io {
+        path: dest.clone(),
+        source,
+    })?;
+
+    println!(
+        "installed {} {} -> {}",
+        validated.id,
+        validated.version,
+        dest.display()
+    );
+
     Ok(())
 }
 
 fn normalize_zip_path(path: &Path) -> String {
     path.components()
         .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -324,25 +612,24 @@ fn add_dir_recursive(
         if path.is_dir() {
             add_dir_recursive(zip, &path, &zip_path, options, tmp_path)?;
         } else if path.is_file() {
-            zip.start_file(&zip_path, options)
-                .map_err(|source| PackError::Archive {
-                    path: tmp_path.to_path_buf(),
-                    source,
-                })?;
             let bytes = fs::read(&path).map_err(|source| PackError::Io {
                 path: path.clone(),
                 source,
             })?;
-            zip.write_all(&bytes).map_err(|source| PackError::Io {
-                path: tmp_path.to_path_buf(),
-                source,
-            })?;
+            write_bytes_to_zip(zip, &zip_path, &bytes, options, tmp_path)?;
         }
     }
+
     Ok(())
 }
 
-/// 当 `<dir>/bin/<entry>` 不存在时，从 Cargo 构建输出里找对应的 cdylib/wasm。
+fn profile_dir_name(profile: &str) -> &str {
+    match profile {
+        "dev" | "debug" => "debug",
+        other => other,
+    }
+}
+
 fn find_build_artifact(
     dir: &Path,
     manifest: &ValidatedManifest,
@@ -357,7 +644,6 @@ fn find_build_artifact(
     } else {
         vec![
             dir.join("target"),
-            // 常见：在 workspace 根运行 pack，target 在 workspace 根
             std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("target"),
@@ -367,6 +653,8 @@ fn find_build_artifact(
                 .unwrap_or_else(|| PathBuf::from("target")),
         ]
     };
+
+    let profile_dir = profile_dir_name(profile);
 
     let file_candidates: Vec<String> = match manifest.kind {
         PluginKind::Native => {
@@ -382,20 +670,23 @@ fn find_build_artifact(
             }
             v
         }
-        PluginKind::Wasm => vec![format!("{lib_stem}.wasm"), format!("{crate_name}.wasm")],
+        PluginKind::Wasm => vec![
+            format!("{lib_stem}.wasm"),
+            format!("{crate_name}.wasm"),
+        ],
     };
 
     for base in &candidate_target_dirs {
-        let profile_dir = base.join(profile);
+        let direct_dir = base.join(profile_dir);
         for file_name in &file_candidates {
-            let p = profile_dir.join(file_name);
+            let p = direct_dir.join(file_name);
             if p.is_file() {
                 return Ok(p);
             }
         }
-        // wasm32-wasip1 target 常见路径
+
         if matches!(manifest.kind, PluginKind::Wasm) {
-            let wasm_dir = base.join("wasm32-wasip1").join(profile);
+            let wasm_dir = base.join("wasm32-wasip1").join(profile_dir);
             for file_name in &file_candidates {
                 let p = wasm_dir.join(file_name);
                 if p.is_file() {
@@ -422,23 +713,23 @@ fn read_cargo_package_name(dir: &Path) -> Result<String, PackError> {
         source,
     })?;
 
-    let value: toml::Value =
-        toml::from_str(&text).map_err(|e| PackError::CargoManifest(cargo_toml.clone(), e.to_string()))?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|e| PackError::CargoManifest(cargo_toml.clone(), e.to_string()))?;
 
-    // 兼容 [package] name 或 [lib] name
-    let mut parsed: BTreeMap<String, toml::Value> = BTreeMap::new();
-    if let Some(pkg) = value.get("package").and_then(|v| v.as_table()) {
-        if let Some(name) = pkg.get("name").and_then(|v| v.as_str()) {
-            parsed.insert("name".to_string(), toml::Value::String(name.to_string()));
-        }
+    if let Some(name) = value
+        .get("lib")
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+    {
+        return Ok(name.to_string());
     }
-    if let Some(lib) = value.get("lib").and_then(|v| v.as_table()) {
-        if let Some(name) = lib.get("name").and_then(|v| v.as_str()) {
-            return Ok(name.to_string());
-        }
-    }
-    if let Some(toml::Value::String(name)) = parsed.get("name") {
-        return Ok(name.clone());
+
+    if let Some(name) = value
+        .get("package")
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+    {
+        return Ok(name.to_string());
     }
 
     Err(PackError::CargoManifest(

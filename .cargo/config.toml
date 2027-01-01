@@ -1,0 +1,8 @@
+# MSVC's cl.exe writes debug records through %TMP% when cc-rs passes /Z7.
+# In restricted shells / sandboxes that temp directory may not be writable by
+# the cargo-launched build scripts, which makes every C dependency fail with
+# "D8050: failed to get command line into debug records".
+# Pin a workspace-local, writable temp directory for all processes cargo runs.
+[env]
+TMP = { value = ".cargo/tmp", relative = true, force = true }
+TEMP = { value = ".cargo/tmp", relative = true, force = true }
