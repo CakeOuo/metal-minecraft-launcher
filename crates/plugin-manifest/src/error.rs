@@ -43,4 +43,14 @@ pub enum ManifestError {
 
     #[error("plugin `{0}` cannot depend on itself")]
     SelfDependency(String),
+    
+    #[error("entry `{entry}` does not match plugin kind `{kind}` (expected `{expected}`)")]
+    EntryKindMismatch {
+        entry: String,
+        kind: String,
+        expected: String,
+    },
+
+    #[error("duplicate capability `{0}`")]
+    DuplicateCapability(String),
 }

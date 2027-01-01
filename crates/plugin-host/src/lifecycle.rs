@@ -94,7 +94,21 @@ impl LoadedPlugin {
     }
 }
 
-/// 按拓扑顺序初始化；中途失败则逆序 dispose 已初始化插件。
+fn make_context(plugin: &LoadedPlugin, shared: &HostShared) -> ScopedHostContext {
+    let id = plugin.id().clone();
+    let capabilities = plugin.capabilities();
+
+    ScopedHostContext::new(
+        id.clone(),
+        Arc::clone(&shared.event_bus),
+        Arc::clone(&shared.registry),
+        shared.config_root.join(id.as_str()),
+        shared.data_root.join(id.as_str()),
+        capabilities,
+    )
+}
+
+/// 严格初始化：任一失败则逆序 dispose 已初始化插件并返回错误。
 pub fn init_all(
     ordered_plugins: Vec<LoadedPlugin>,
     shared: &HostShared,
@@ -103,16 +117,7 @@ pub fn init_all(
 
     for mut plugin in ordered_plugins {
         let id = plugin.id().clone();
-        let capabilities = plugin.capabilities();
-
-        let ctx = ScopedHostContext::new(
-            id.clone(),
-            Arc::clone(&shared.event_bus),
-            Arc::clone(&shared.registry),
-            shared.config_root.join(id.as_str()),
-            shared.data_root.join(id.as_str()),
-            capabilities,
-        );
+        let ctx = make_context(&plugin, shared);
 
         if let Err(error) = plugin.plugin_mut().init(&ctx) {
             for mut done in initialized.into_iter().rev() {
@@ -127,7 +132,30 @@ pub fn init_all(
     Ok(initialized)
 }
 
-/// 按初始化顺序的逆序 dispose。
+/// 宽松初始化：单插件失败记录错误并继续尝试后续插件。
+pub fn init_all_partial(
+    ordered_plugins: Vec<LoadedPlugin>,
+    shared: &HostShared,
+) -> (Vec<LoadedPlugin>, Vec<(PluginId, HostError)>) {
+    let mut initialized: Vec<LoadedPlugin> = Vec::with_capacity(ordered_plugins.len());
+    let mut errors = Vec::new();
+
+    for mut plugin in ordered_plugins {
+        let id = plugin.id().clone();
+        let ctx = make_context(&plugin, shared);
+
+        if let Err(error) = plugin.plugin_mut().init(&ctx) {
+            plugin.plugin_mut().dispose();
+            errors.push((id.clone(), HostError::PluginInit { plugin: id, error }));
+            continue;
+        }
+
+        initialized.push(plugin);
+    }
+
+    (initialized, errors)
+}
+
 pub fn dispose_all(plugins: &mut Vec<LoadedPlugin>) {
     for plugin in plugins.iter_mut().rev() {
         plugin.plugin_mut().dispose();

@@ -16,6 +16,11 @@ pub struct ResolvedPackage {
     pub entry_path: PathBuf,
     pub source: PathBuf,
 }
+#[derive(Debug)]
+pub struct PackageDiscoveryError {
+    pub source: PathBuf,
+    pub error: HostError,
+}
 
 /// 扫描 plugins_dir，支持：
 /// - `*.mmlp` / `*.zip`：解压到 cache_dir（带 hash 缓存，防路径穿越）
@@ -26,8 +31,20 @@ pub fn discover_packages(
     plugins_dir: &Path,
     cache_dir: &Path,
 ) -> Result<Vec<ResolvedPackage>, HostError> {
+    let (packages, errors) = discover_packages_lenient(plugins_dir, cache_dir)?;
+    if let Some(first) = errors.into_iter().next() {
+        return Err(first.error);
+    }
+    Ok(packages)
+}
+
+/// 宽松发现：单个坏包记录错误并继续扫描其余包。
+pub fn discover_packages_lenient(
+    plugins_dir: &Path,
+    cache_dir: &Path,
+) -> Result<(Vec<ResolvedPackage>, Vec<PackageDiscoveryError>), HostError> {
     if !plugins_dir.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     std::fs::create_dir_all(cache_dir).map_err(|source| HostError::Io {
@@ -36,6 +53,8 @@ pub fn discover_packages(
     })?;
 
     let mut packages = Vec::new();
+    let mut errors = Vec::new();
+
     let mut entries: Vec<_> = std::fs::read_dir(plugins_dir)
         .map_err(|source| HostError::Io {
             path: plugins_dir.to_path_buf(),
@@ -61,7 +80,13 @@ pub fn discover_packages(
         }
 
         if path.is_dir() {
-            packages.push(load_dir_package(&path, &host_target)?);
+            match load_dir_package(&path, &host_target) {
+                Ok(pkg) => packages.push(pkg),
+                Err(error) => errors.push(PackageDiscoveryError {
+                    source: path,
+                    error,
+                }),
+            }
             continue;
         }
 
@@ -77,7 +102,13 @@ pub fn discover_packages(
 
         match ext.as_str() {
             "mmlp" | "zip" => {
-                packages.push(load_archive_package(&path, cache_dir, &host_target)?);
+                match load_archive_package(&path, cache_dir, &host_target) {
+                    Ok(pkg) => packages.push(pkg),
+                    Err(error) => errors.push(PackageDiscoveryError {
+                        source: path,
+                        error,
+                    }),
+                }
             }
             "dll" | "so" | "dylib" => {
                 packages.push(ResolvedPackage {
@@ -91,7 +122,7 @@ pub fn discover_packages(
         }
     }
 
-    Ok(packages)
+    Ok((packages, errors))
 }
 
 fn load_dir_package(dir: &Path, host_target: &str) -> Result<ResolvedPackage, HostError> {

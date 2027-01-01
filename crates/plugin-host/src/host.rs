@@ -11,9 +11,10 @@ use plugin_manifest::PluginKind;
 use semver::VersionReq;
 
 use crate::error::HostError;
-use crate::lifecycle::{dispose_all, init_all, LoadedPlugin};
+use crate::lifecycle::{dispose_all, init_all, init_all_partial, LoadedPlugin};
+use crate::manager::{LoadReport, PluginDiagnostic, PluginStatus};
 use crate::native::LoadedNativePlugin;
-use crate::package::discover_packages;
+use crate::package::{discover_packages_lenient, ResolvedPackage};
 use crate::registry::ServiceRegistry;
 #[cfg(feature = "wasm")]
 use crate::wasm::LoadedWasmPlugin;
@@ -65,7 +66,6 @@ pub struct HostShared {
     pub data_root: PathBuf,
 }
 
-/// 绑定到某个插件的宿主上下文。
 pub struct ScopedHostContext {
     id: PluginId,
     event_bus: Arc<TokioEventBus>,
@@ -154,48 +154,129 @@ impl PluginHost {
         &self.plugins
     }
 
-    /// 扫描目录/包 → 清单校验 → 解压缓存 → 拓扑排序 → 初始化。
+    /// 严格模式：任一插件失败即返回错误。
     pub fn load_all(&mut self, paths: &HostPaths) -> Result<Vec<PluginId>, HostError> {
+        self.load_all_with_report(paths, true).map(|r| r.order)
+    }
+
+    /// `strict = false` 时尽量加载可用插件，其余进入 `LoadReport.diagnostics`。
+    pub fn load_all_with_report(
+        &mut self,
+        paths: &HostPaths,
+        strict: bool,
+    ) -> Result<LoadReport, HostError> {
         if !self.plugins.is_empty() {
             self.shutdown();
         }
 
         paths.ensure_dirs()?;
 
-        let packages = discover_packages(&paths.plugins_dir, &paths.cache_dir)?;
+        let (packages, discovery_errors) =
+            discover_packages_lenient(&paths.plugins_dir, &paths.cache_dir)?;
 
-        let mut loaded: Vec<LoadedPlugin> = Vec::with_capacity(packages.len());
-        let mut seen = HashSet::new();
-        let mut specs: Vec<PluginSpec> = Vec::with_capacity(packages.len());
+        let mut diagnostics: Vec<PluginDiagnostic> = Vec::new();
 
-        for package in packages {
-            let loaded_plugin = match &package.manifest {
+        for err in discovery_errors {
+            diagnostics.push(PluginDiagnostic {
+                source: err.source,
+                id: None,
+                status: PluginStatus::Rejected(err.error.to_string()),
+            });
+        }
+
+        // 同 ID 多版本：选择 semver 最高版本；严格模式直接报 DuplicatePlugin
+        let mut raw_packages = Vec::new();
+        let mut manifest_groups: HashMap<PluginId, Vec<ResolvedPackage>> = HashMap::new();
+
+        for pkg in packages {
+            if let Some(manifest) = &pkg.manifest {
+                manifest_groups
+                    .entry(manifest.id.clone())
+                    .or_default()
+                    .push(pkg);
+            } else {
+                raw_packages.push(pkg);
+            }
+        }
+
+        let mut selected_packages = raw_packages;
+
+        for (id, mut group) in manifest_groups {
+            group.sort_by(|a, b| {
+                let va = &a.manifest.as_ref().expect("manifest exists").version;
+                let vb = &b.manifest.as_ref().expect("manifest exists").version;
+                vb.cmp(va)
+            });
+
+            let chosen = group.remove(0);
+
+            for other in group {
+                if strict {
+                    return Err(HostError::DuplicatePlugin(id));
+                }
+                diagnostics.push(PluginDiagnostic {
+                    source: other.source.clone(),
+                    id: Some(id.clone()),
+                    status: PluginStatus::Superseded {
+                        by: chosen.source.display().to_string(),
+                    },
+                });
+            }
+
+            selected_packages.push(chosen);
+        }
+
+        let mut loaded: Vec<LoadedPlugin> = Vec::with_capacity(selected_packages.len());
+        let mut seen: HashSet<PluginId> = HashSet::new();
+        let mut specs: Vec<PluginSpec> = Vec::with_capacity(selected_packages.len());
+
+        for package in selected_packages {
+            let result: Result<LoadedPlugin, HostError> = match &package.manifest {
                 Some(manifest) => match manifest.kind {
                     PluginKind::Native => {
-                        let native = LoadedNativePlugin::load(&package)?;
-                        LoadedPlugin::from_native(native)
+                        LoadedNativePlugin::load(&package).map(LoadedPlugin::from_native)
                     }
                     PluginKind::Wasm => {
                         #[cfg(feature = "wasm")]
                         {
-                            let wasm = LoadedWasmPlugin::load(&package)?;
-                            LoadedPlugin::from_wasm(wasm)
+                            LoadedWasmPlugin::load(&package).map(LoadedPlugin::from_wasm)
                         }
                         #[cfg(not(feature = "wasm"))]
                         {
-                            return Err(HostError::WasmDisabled(manifest.id.clone()));
+                            Err(HostError::WasmDisabled(manifest.id.clone()))
                         }
                     }
                 },
-                None => {
-                    let native = LoadedNativePlugin::load_raw(&package.entry_path)?;
-                    LoadedPlugin::from_native(native)
+                None => LoadedNativePlugin::load_raw(&package.entry_path)
+                    .map(LoadedPlugin::from_native),
+            };
+
+            let loaded_plugin = match result {
+                Ok(p) => p,
+                Err(err) => {
+                    if strict {
+                        return Err(err);
+                    }
+                    diagnostics.push(PluginDiagnostic {
+                        source: package.source.clone(),
+                        id: package.manifest.as_ref().map(|m| m.id.clone()),
+                        status: PluginStatus::Rejected(err.to_string()),
+                    });
+                    continue;
                 }
             };
 
             let id = loaded_plugin.id().clone();
             if !seen.insert(id.clone()) {
-                return Err(HostError::DuplicatePlugin(id));
+                if strict {
+                    return Err(HostError::DuplicatePlugin(id));
+                }
+                diagnostics.push(PluginDiagnostic {
+                    source: package.source.clone(),
+                    id: Some(id),
+                    status: PluginStatus::Rejected("duplicate plugin id".to_string()),
+                });
+                continue;
             }
 
             let spec = if let Some(manifest) = loaded_plugin.manifest() {
@@ -207,6 +288,7 @@ impl PluginHost {
                         req: req.clone(),
                     })
                     .collect();
+
                 PluginSpec {
                     id: manifest.id.clone(),
                     version: manifest.version.clone(),
@@ -222,6 +304,7 @@ impl PluginHost {
                         req: VersionReq::STAR,
                     })
                     .collect();
+
                 PluginSpec {
                     id: loaded_plugin.id().clone(),
                     version: loaded_plugin.version().clone(),
@@ -256,10 +339,29 @@ impl PluginHost {
             data_root: paths.data_dir.clone(),
         };
 
-        let initialized = init_all(ordered_plugins, &shared)?;
+        let initialized = if strict {
+            init_all(ordered_plugins, &shared)?
+        } else {
+            let (active, init_errors) = init_all_partial(ordered_plugins, &shared);
+            for (id, err) in init_errors {
+                diagnostics.push(PluginDiagnostic {
+                    source: PathBuf::new(),
+                    id: Some(id),
+                    status: PluginStatus::Rejected(err.to_string()),
+                });
+            }
+            active
+        };
+
         self.plugins = initialized;
 
-        Ok(order)
+        let active_ids = self.plugins.iter().map(|p| p.id().clone()).collect();
+
+        Ok(LoadReport {
+            order,
+            active: active_ids,
+            diagnostics,
+        })
     }
 
     pub fn shutdown(&mut self) {

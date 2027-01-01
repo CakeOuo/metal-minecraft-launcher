@@ -3,20 +3,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use plugin_api::{Plugin, PluginContext, PluginError, PluginId};
+use plugin_api::{
+    Plugin, PluginContext, PluginError, PluginId, WASM_EXPORT_DISPOSE, WASM_EXPORT_INIT,
+};
 use plugin_manifest::ValidatedManifest;
 use semver::Version;
-use wasmtime::{Config, Engine, Instance, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::preview1::{self, WasiP1Ctx};
+use wasmtime::{Config, Engine, Instance, Linker, Module, Store, StoreLimitsBuilder};
+use wasmtime_wasi::preview1;
 use wasmtime_wasi::WasiCtxBuilder;
 
 use crate::error::HostError;
 use crate::package::ResolvedPackage;
-
-struct WasmState {
-    wasi: WasiP1Ctx,
-    limits: StoreLimits,
-}
+use crate::wasm_abi::{self, WasmState};
 
 struct WasmInner {
     store: Store<WasmState>,
@@ -58,7 +56,13 @@ impl LoadedWasmPlugin {
             .memory_size(64 * 1024 * 1024)
             .build();
 
-        let mut store = Store::new(&engine, WasmState { wasi, limits });
+        let state = WasmState {
+            wasi,
+            limits,
+            plugin_id: id.clone(),
+        };
+
+        let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limits);
         store.set_fuel(10_000_000).map_err(|e| HostError::Wasm {
             plugin: id.clone(),
@@ -72,6 +76,8 @@ impl LoadedWasmPlugin {
                 message: e.to_string(),
             }
         })?;
+
+        wasm_abi::add_host_functions(&mut linker, &id)?;
 
         let instance = linker
             .instantiate(&mut store, &module)
@@ -156,11 +162,14 @@ impl Plugin for LoadedWasmPlugin {
 
         let WasmInner { store, instance } = &mut *inner;
 
-        if let Ok(init_fn) = instance.get_typed_func::<(), ()>(&mut *store, "plugin_init") {
+        if let Ok(init_fn) =
+            instance.get_typed_func::<(), ()>(&mut *store, WASM_EXPORT_INIT)
+        {
             init_fn
                 .call(&mut *store, ())
                 .map_err(|e| PluginError::InitFailed(format!("wasm plugin_init trap: {e}")))?;
         }
+
         Ok(())
     }
 
@@ -169,7 +178,7 @@ impl Plugin for LoadedWasmPlugin {
             let WasmInner { store, instance } = &mut *inner;
 
             if let Ok(dispose_fn) =
-                instance.get_typed_func::<(), ()>(&mut *store, "plugin_dispose")
+                instance.get_typed_func::<(), ()>(&mut *store, WASM_EXPORT_DISPOSE)
             {
                 let _ = dispose_fn.call(&mut *store, ());
             }

@@ -1,5 +1,11 @@
 /// 当前宿主提供的插件 API 版本。
 /// 清单中的 `api_version` 会与此做兼容性检查。
+pub const WASM_IMPORT_MODULE: &str = "env";
+pub const WASM_IMPORT_LOG: &str = "host_log";
+
+pub const WASM_EXPORT_INIT: &str = "plugin_init";
+pub const WASM_EXPORT_DISPOSE: &str = "plugin_dispose";
+pub const WASM_EXPORT_HANDLE_EVENT: &str = "plugin_handle_event";
 pub const ABI_VERSION: &str = "0.1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

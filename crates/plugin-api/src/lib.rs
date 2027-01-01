@@ -5,7 +5,11 @@ pub mod event;
 pub mod plugin;
 pub mod service;
 
-pub use abi::{ApiVersion, HostCall, HostReply, PluginCall, PluginReply, ABI_VERSION};
+pub use abi::{
+    ApiVersion, HostCall, HostReply, PluginCall, PluginReply, ABI_VERSION,
+    WASM_EXPORT_DISPOSE, WASM_EXPORT_HANDLE_EVENT, WASM_EXPORT_INIT,
+    WASM_IMPORT_LOG, WASM_IMPORT_MODULE,
+};
 pub use capability::PluginCapability;
 pub use context::PluginContext;
 pub use context::PluginContext as HostContext;
@@ -16,10 +20,6 @@ pub use plugin::{Plugin, PluginError, PluginId};
 pub use service::{ErasedService, ServiceKey, ServiceLookup};
 
 /// 导出动态库插件入口。
-///
-/// 用法：
-/// - `plugin_api::export_plugin!(HelloPlugin);` 要求实现 `Default`
-/// - `plugin_api::export_plugin!(HelloPlugin, HelloPlugin::new());` 使用显式构造表达式
 #[macro_export]
 macro_rules! export_plugin {
     ($ty:ty) => {

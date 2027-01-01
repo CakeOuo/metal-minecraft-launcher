@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// 单步决策：
+/// 单步的决策：
 /// - Continue：把值传给下一步
 /// - Stop：提前结束，保留当前值作为最终结果
 pub enum StepControl<T> {

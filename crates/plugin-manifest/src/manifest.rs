@@ -102,10 +102,20 @@ impl PluginManifest {
 
         match meta.kind {
             PluginKind::Native => {
+                if !has_extension(&entry, &["dll", "so", "dylib"]) {
+                    return Err(ManifestError::EntryKindMismatch {
+                        entry: meta.entry.clone(),
+                        kind: "native".to_string(),
+                        expected: "dll/so/dylib".to_string(),
+                    });
+                }
+
                 if let Some(target) = &meta.target {
-                    if target.as_str() != host_target && target.as_str() != host_arch_os_target().as_str() {
+                    if target.as_str() != host_target
+                        && target.as_str() != host_arch_os_target().as_str()
+                    {
                         return Err(ManifestError::TargetMismatch {
-                            id: meta.id,
+                            id: meta.id.clone(),
                             target: target.clone(),
                             host: host_target.to_string(),
                         });
@@ -113,10 +123,18 @@ impl PluginManifest {
                 }
             }
             PluginKind::Wasm => {
+                if !has_extension(&entry, &["wasm"]) {
+                    return Err(ManifestError::EntryKindMismatch {
+                        entry: meta.entry.clone(),
+                        kind: "wasm".to_string(),
+                        expected: "wasm".to_string(),
+                    });
+                }
+
                 if let Some(target) = &meta.target {
                     if !target.starts_with("wasm") {
                         return Err(ManifestError::TargetMismatch {
-                            id: meta.id,
+                            id: meta.id.clone(),
                             target: target.clone(),
                             host: "wasm32".to_string(),
                         });
@@ -126,6 +144,8 @@ impl PluginManifest {
         }
 
         let mut capabilities = Vec::with_capacity(meta.capabilities.len());
+        let mut seen_caps = std::collections::HashSet::new();
+
         for raw in &meta.capabilities {
             let cap = PluginCapability::parse(raw).ok_or_else(|| {
                 ManifestError::UnknownCapability {
@@ -133,6 +153,11 @@ impl PluginManifest {
                     capability: raw.clone(),
                 }
             })?;
+
+            if !seen_caps.insert(cap.clone()) {
+                return Err(ManifestError::DuplicateCapability(raw.clone()));
+            }
+
             capabilities.push(cap);
         }
 
@@ -167,6 +192,11 @@ impl PluginManifest {
             dependencies,
         })
     }
+
+    pub fn from_path(path: &Path) -> Result<Self, ManifestError> {
+        let text = std::fs::read_to_string(path).map_err(|e| ManifestError::Parse(e.to_string()))?;
+        Self::from_toml_str(&text)
+    }
 }
 
 fn validate_id(id: &str) -> Result<(), ManifestError> {
@@ -195,6 +225,13 @@ fn validate_entry_path(entry: &str) -> Result<PathBuf, ManifestError> {
         }
     }
     Ok(path.to_path_buf())
+}
+
+fn has_extension(path: &Path, expected: &[&str]) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| expected.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        .unwrap_or(false)
 }
 
 pub fn current_target() -> String {
